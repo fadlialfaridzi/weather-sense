@@ -24,10 +24,18 @@ def predict():
         # Ubah data dari Laravel menjadi DataFrame
         df_input = pd.DataFrame([data])
         
+        # Safety net: paksa semua kolom numerik ke float agar konsisten
+        numeric_cols = [c for c in df_input.columns if c != 'DDD_CAR']
+        df_input[numeric_cols] = df_input[numeric_cols].apply(pd.to_numeric, errors='coerce')
+        
         # 3. PROSES DATA SESUAI STANDAR JUPYTER KEMARIN
-        # Terapkan Label Encoder jika user mengirimkan arah angin 'DDD_CAR' berbentuk teks
+        # Terapkan Label Encoder HANYA jika DDD_CAR berupa teks (bukan angka)
         if le and 'DDD_CAR' in df_input.columns:
-            df_input['DDD_CAR'] = le.transform(df_input['DDD_CAR'].astype(str))
+            sample_val = str(df_input['DDD_CAR'].iloc[0]).strip()
+            if not sample_val.replace('.','',1).replace('-','',1).isdigit():
+                df_input['DDD_CAR'] = le.transform(df_input['DDD_CAR'].astype(str))
+            else:
+                df_input['DDD_CAR'] = pd.to_numeric(df_input['DDD_CAR'], errors='coerce')
             
         # PAKSA urutan kolomnya harus sama persis dengan 'fitur_model.pkl'
         # Ini kunci agar model tidak salah membaca parameter cuaca!
@@ -47,6 +55,55 @@ def predict():
             'potensi_ekstrem_besok': status_prediksi
         })
         
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 400
+
+@app.route('/api/predict-batch', methods=['POST'])
+def predict_batch():
+    """Endpoint untuk batch prediction dari array data CSV."""
+    try:
+        data_list = request.json.get('data', [])
+        if not data_list:
+            return jsonify({'status': 'error', 'message': 'Data kosong'}), 400
+        
+        df_input = pd.DataFrame(data_list)
+        
+        # Cast semua kolom numerik ke float
+        numeric_cols = [c for c in df_input.columns if c != 'DDD_CAR']
+        df_input[numeric_cols] = df_input[numeric_cols].apply(pd.to_numeric, errors='coerce')
+        
+        # Label encode DDD_CAR HANYA jika berupa teks (bukan angka)
+        if le and 'DDD_CAR' in df_input.columns:
+            sample_val = str(df_input['DDD_CAR'].iloc[0]).strip()
+            if not sample_val.replace('.','',1).replace('-','',1).isdigit():
+                df_input['DDD_CAR'] = le.transform(df_input['DDD_CAR'].astype(str))
+            else:
+                df_input['DDD_CAR'] = pd.to_numeric(df_input['DDD_CAR'], errors='coerce')
+        
+        # Paksa urutan kolom sesuai model
+        df_input = df_input[fitur_columns]
+        
+        # Batch predict
+        probas = model.predict_proba(df_input)[:, 1]
+        CUSTOM_THRESHOLD = 0.10
+        
+        results = []
+        for i, proba in enumerate(probas):
+            results.append({
+                'row': i + 1,
+                'probabilitas_ekstrem': round(float(proba) * 100, 2),
+                'potensi_ekstrem_besok': 1 if proba >= CUSTOM_THRESHOLD else 0
+            })
+        
+        return jsonify({
+            'status': 'success',
+            'results': results,
+            'summary': {
+                'total': len(results),
+                'ekstrem': sum(1 for r in results if r['potensi_ekstrem_besok'] == 1),
+                'tidak_ekstrem': sum(1 for r in results if r['potensi_ekstrem_besok'] == 0)
+            }
+        })
     except Exception as e:
         return jsonify({'status': 'error', 'message': str(e)}), 400
 
